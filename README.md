@@ -40,17 +40,9 @@ Implementa el microservicio de **Órdenes / Facturación (`order-service-fast-ap
 
 ## 4. Levantar el Entorno desde una Base de Datos Vacía
 
-> [!WARNING]
-> **Advertencia importante para entornos Windows (saltos de línea CRLF):**  
-> Al clonar la rama `main` en Windows con `core.autocrlf=true`, Git puede convertir los archivos de `scripts/db-integrity/` (`apply_integrity.sh` y `01`–`04` `.sql`) a formato **CRLF (`\r\n`)**. Esto provoca que `init-db-integrity` falle con `Exited (2)` (`/scripts/apply_integrity.sh: set: line 2: illegal option -`), impidiendo crear el rol `order_app_user` y los triggers `postgres_fdw`, lo que genera `500 Internal server error` (`FATAL: password authentication failed for user "order_app_user"`) al consultar `order-service`.
->
-> **Solución recomendada en Windows:** utilizar la rama **`fix/ariel-correcion-scripts`** (incluye `.gitattributes` forzando `eol=lf` para `*.sh`/`*.sql`, scripts normalizados a LF y saneamiento automático de `\r` en `compose.yaml`):
-> ```bash
-> git checkout fix/ariel-correcion-scripts
-> docker compose down -v
-> docker compose up -d --build
-> ```
-> *(Alternativamente, en `main` puede clonarse con `git clone -c core.autocrlf=false https://github.com/mt-arl/Conjunta_Morillo_Lugma-a.git` o convertir `scripts/db-integrity/*` a LF antes de levantar Docker).*
+> [!NOTE]
+> **Compatibilidad garantizada en Windows (saltos de línea CRLF):**  
+> El repositorio incluye [`.gitattributes`](./.gitattributes) forzando `eol=lf` en `*.sh` y `*.sql`, además de saneamiento automático de `\r` en el `entrypoint` de `init-db-integrity` dentro de `compose.yaml` (integrado desde `fix/ariel-correcion-scripts`). Si se actualizó una copia previa en Windows, ejecutar `git pull origin main` antes de correr `docker compose down -v && docker compose up -d --build`.
 
 ### Paso 1: Configurar variables de entorno
 ```bash
