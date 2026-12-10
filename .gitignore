@@ -1,0 +1,38 @@
+# Secretos y entorno local (NUNCA subir al repositorio público)
+.env
+*.env.local
+ms-users_PRY/.env
+ms-users_PRY/secrets/
+product-service-fast-api/.env
+product-service-fast-api/secrets/
+order-service-fast-api/.env
+order-service-fast-api/secrets/
+*.pem
+*.key
+*.crt
+*.srl
+
+# Dependencias y artefactos de compilación
+node_modules/
+dist/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+coverage/
+
+# Sistema operativo e IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Material local ajeno al repositorio reproducible de SecureShop
+ms-users-nestjs/
+P2/
+VARIOS/
+EVALUACI*CONJUNTA.pdf
+TABLA_STRIDE.docx
+CONTEXTO_AGENTE_SECURESHOP.md

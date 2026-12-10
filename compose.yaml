@@ -1,0 +1,408 @@
+services:
+  # ============================================================================
+  # 0. Bootstrap criptográfico portable (RSA 3072 + CA/TLS 1.3 RFC 5280)
+  #    - Claves privadas quedan exclusivamente en el volumen auth_private_secrets.
+  #    - Solo la CA pública (ca.crt) y jwt-public.pem se copian a shared_public_certs.
+  # ============================================================================
+  init-secrets:
+    image: alpine/openssl:latest
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mkdir -p /private /public
+        if [ ! -f /private/jwt-private.pem ] || [ ! -f /private/jwt-public.pem ]; then
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out /private/jwt-private.pem
+          openssl pkey -in /private/jwt-private.pem -pubout -out /private/jwt-public.pem
+        fi
+        NEED_CA=0
+        if [ ! -f /private/ca.key ] || [ ! -f /private/ca.crt ] || ! openssl x509 -in /private/ca.crt -noout -checkend 86400 >/dev/null 2>&1; then
+          NEED_CA=1
+        fi
+        if [ "$$NEED_CA" = "1" ]; then
+          openssl req -x509 -newkey rsa:3072 -nodes \
+            -keyout /private/ca.key -out /private/ca.crt -days 90 \
+            -subj "/CN=SecureShop AUTH Local CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -addext "subjectKeyIdentifier=hash" \
+            -addext "authorityKeyIdentifier=keyid:always,issuer"
+        fi
+        if [ "$$NEED_CA" = "1" ] || [ ! -f /private/auth-tls.key ] || [ ! -f /private/auth-tls.crt ] || ! openssl x509 -in /private/auth-tls.crt -noout -checkend 86400 >/dev/null 2>&1; then
+          openssl req -new -newkey rsa:3072 -nodes \
+            -keyout /private/auth-tls.key -out /tmp/auth-tls.csr \
+            -subj "/CN=auth-service"
+          printf "basicConstraints=critical,CA:FALSE\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\nsubjectAltName=DNS:auth-service,DNS:auth,DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature,keyEncipherment\n" > /tmp/auth-tls.ext
+          openssl x509 -req -in /tmp/auth-tls.csr \
+            -CA /private/ca.crt -CAkey /private/ca.key -CAcreateserial \
+            -out /private/auth-tls.crt -days 90 -extfile /tmp/auth-tls.ext
+        fi
+        cp /private/ca.crt /public/ca.crt
+        cp /private/jwt-public.pem /public/jwt-public.pem
+        chown -R 1000:1000 /private
+        chmod 600 /private/jwt-private.pem /private/auth-tls.key /private/ca.key
+        chmod 644 /private/jwt-public.pem /private/auth-tls.crt /private/ca.crt /public/ca.crt /public/jwt-public.pem
+    volumes:
+      - auth_private_secrets:/private
+      - shared_public_certs:/public
+    security_opt:
+      - no-new-privileges:true
+
+  # ============================================================================
+  # 1. Bases de datos independientes (redes internal: true — sin puertos al host)
+  # ============================================================================
+  auth-db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${AUTH_DB_NAME:?Configurar AUTH_DB_NAME en .env}"
+      POSTGRES_USER: "${AUTH_DB_USER:?Configurar AUTH_DB_USER en .env}"
+      POSTGRES_PASSWORD: "${AUTH_DB_PASSWORD:?Configurar AUTH_DB_PASSWORD en .env}"
+    volumes:
+      - secureshop_auth_db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - auth-internal
+      - db-verify-internal
+    security_opt:
+      - no-new-privileges:true
+
+  product-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${PRODUCT_DB_NAME:?Configurar PRODUCT_DB_NAME en .env}"
+      POSTGRES_USER: "${PRODUCT_DB_USER:?Configurar PRODUCT_DB_USER en .env}"
+      POSTGRES_PASSWORD: "${PRODUCT_DB_PASSWORD:?Configurar PRODUCT_DB_PASSWORD en .env}"
+    volumes:
+      - secureshop_product_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - product-internal
+      - db-verify-internal
+    security_opt:
+      - no-new-privileges:true
+
+  order-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${ORDER_DB_NAME:?Configurar ORDER_DB_NAME en .env}"
+      POSTGRES_USER: "${ORDER_DB_USER:?Configurar ORDER_DB_USER en .env}"
+      POSTGRES_PASSWORD: "${ORDER_DB_PASSWORD:?Configurar ORDER_DB_PASSWORD en .env}"
+    volumes:
+      - secureshop_order_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - order-internal
+      - db-verify-internal
+    security_opt:
+      - no-new-privileges:true
+
+  # ============================================================================
+  # 2. Microservicio de Usuarios y Autorización (AUTH — NestJS)
+  # ============================================================================
+  auth-service:
+    build: ./ms-users_PRY
+    restart: unless-stopped
+    environment:
+      NODE_ENV: "${NODE_ENV:-development}"
+      PORT: "3001"
+      AUTH_INTERNAL_PORT: "3443"
+      AUTH_BIND_HOST: "0.0.0.0"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000}"
+      DB_HOST: auth-db
+      DB_PORT: "5432"
+      DB_USERNAME: "${AUTH_DB_USER:?Configurar AUTH_DB_USER}"
+      DB_PASSWORD: "${AUTH_DB_PASSWORD:?Configurar AUTH_DB_PASSWORD}"
+      DB_DATABASE: "${AUTH_DB_NAME:?Configurar AUTH_DB_NAME}"
+      DB_SSL: "false"
+      RATE_LIMIT_TTL_MS: "60000"
+      RATE_LIMIT_MAX: "200"
+      RATE_LIMIT_BLOCK_MS: "60000"
+      JWT_PRIVATE_KEY_PATH: /app/secrets/jwt-private.pem
+      JWT_PUBLIC_KEY_PATH: /app/secrets/jwt-public.pem
+      AUTH_TLS_CERT_PATH: /app/secrets/auth-tls.crt
+      AUTH_TLS_KEY_PATH: /app/secrets/auth-tls.key
+      JWT_EXPIRES_IN_SECONDS: "900"
+      JWT_ISSUER: user-service
+      JWT_AUDIENCE: secure-shop-api
+      PRODUCT_SERVICE_TOKEN: "${PRODUCT_SERVICE_TOKEN:?Configurar PRODUCT_SERVICE_TOKEN}"
+      ORDER_SERVICE_TOKEN: "${ORDER_SERVICE_TOKEN:?Configurar ORDER_SERVICE_TOKEN}"
+      RUN_SEED: "${RUN_SEED:-true}"
+      SEED_PASSWORD: "${SEED_PASSWORD:?Configurar SEED_PASSWORD}"
+    ports:
+      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:3443:3443"
+    volumes:
+      - auth_private_secrets:/app/secrets:ro
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+      auth-db:
+        condition: service_healthy
+    networks:
+      - auth-internal
+      - secureshop-net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3001/api/v1/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ============================================================================
+  # 3. Microservicio de Productos y Categorías (FastAPI)
+  # ============================================================================
+  product-service:
+    build: ./product-service-fast-api
+    restart: unless-stopped
+    environment:
+      APP_NAME: product-service
+      APP_VERSION: "2.0.0"
+      API_V1_STR: /api/v1
+      ENVIRONMENT: "${ENVIRONMENT:-development}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000}"
+      AUTO_CREATE_SCHEMA: "true"
+      ENABLE_SEED: "${ENABLE_SEED:-true}"
+      DB_HOST: product-db
+      DB_PORT: "5432"
+      DB_NAME: "${PRODUCT_DB_NAME:?Configurar PRODUCT_DB_NAME}"
+      DB_USER: "${PRODUCT_DB_USER:?Configurar PRODUCT_DB_USER}"
+      DB_PASSWORD: "${PRODUCT_DB_PASSWORD:?Configurar PRODUCT_DB_PASSWORD}"
+      DB_SSL_MODE: prefer
+      AUTH_INTERNAL_URL: https://auth-service:3443
+      AUTH_CHECK_PATH: /internal/authorization/check
+      AUTH_CA_CERT_PATH: /app/certs/ca.crt
+      AUTH_SERVICE_TOKEN: "${PRODUCT_SERVICE_TOKEN:?Configurar PRODUCT_SERVICE_TOKEN}"
+      ORDER_SERVICE_TOKEN: "${ORDER_SERVICE_TOKEN:?Configurar ORDER_SERVICE_TOKEN}"
+      AUTH_TIMEOUT_SECONDS: "3.0"
+      RATE_LIMIT_READ_PER_MIN: "100"
+      RATE_LIMIT_WRITE_PER_MIN: "30"
+      MAX_OPERATOR_PRICE_DROP_PERCENT: "${MAX_OPERATOR_PRICE_DROP_PERCENT:-20}"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - shared_public_certs:/app/certs:ro
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+      product-db:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+    networks:
+      - product-internal
+      - secureshop-net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ============================================================================
+  # 4. Bootstrap DDL de order-db (separación estricta DDL admin vs DML app)
+  # ============================================================================
+  order-db-bootstrap:
+    build: ./order-service-fast-api
+    command: ["python", "-m", "app.db.bootstrap"]
+    environment:
+      ENVIRONMENT: "${ENVIRONMENT:-development}"
+      AUTO_CREATE_SCHEMA: "true"
+      DB_HOST: order-db
+      DB_PORT: "5432"
+      DB_NAME: "${ORDER_DB_NAME:?Configurar ORDER_DB_NAME}"
+      DB_USER: "${ORDER_DB_USER:?Configurar ORDER_DB_USER}"
+      DB_PASSWORD: "${ORDER_DB_PASSWORD:?Configurar ORDER_DB_PASSWORD}"
+      DB_SSL_MODE: prefer
+      ORDER_SERVICE_TOKEN: "${ORDER_SERVICE_TOKEN:?Configurar ORDER_SERVICE_TOKEN}"
+    depends_on:
+      order-db:
+        condition: service_healthy
+    networks:
+      - order-internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  # ============================================================================
+  # 5. Integridad referencial inter-BD (postgres_fdw) + rol mínimo order_app_user
+  # ============================================================================
+  init-db-integrity:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/scripts/apply_integrity.sh"]
+    environment:
+      AUTH_DB_NAME: "${AUTH_DB_NAME:?Configurar AUTH_DB_NAME en .env}"
+      AUTH_DB_USER: "${AUTH_DB_USER:?Configurar AUTH_DB_USER en .env}"
+      AUTH_DB_PASSWORD: "${AUTH_DB_PASSWORD:?Configurar AUTH_DB_PASSWORD en .env}"
+      PRODUCT_DB_NAME: "${PRODUCT_DB_NAME:?Configurar PRODUCT_DB_NAME en .env}"
+      PRODUCT_DB_USER: "${PRODUCT_DB_USER:?Configurar PRODUCT_DB_USER en .env}"
+      PRODUCT_DB_PASSWORD: "${PRODUCT_DB_PASSWORD:?Configurar PRODUCT_DB_PASSWORD en .env}"
+      ORDER_DB_NAME: "${ORDER_DB_NAME:?Configurar ORDER_DB_NAME en .env}"
+      ORDER_DB_USER: "${ORDER_DB_USER:?Configurar ORDER_DB_USER en .env}"
+      ORDER_DB_PASSWORD: "${ORDER_DB_PASSWORD:?Configurar ORDER_DB_PASSWORD en .env}"
+      ORDER_DB_APP_USER: "${ORDER_DB_APP_USER:-order_app_user}"
+      ORDER_DB_APP_PASSWORD: "${ORDER_DB_APP_PASSWORD:?Configurar ORDER_DB_APP_PASSWORD en .env}"
+      DB_VERIFIER_USER: "${DB_VERIFIER_USER:-secureshop_ro_verifier}"
+      DB_VERIFIER_PASSWORD: "${DB_VERIFIER_PASSWORD:?Configurar DB_VERIFIER_PASSWORD en .env}"
+    volumes:
+      - ./scripts/db-integrity:/scripts:ro
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      product-service:
+        condition: service_healthy
+      order-db-bootstrap:
+        condition: service_completed_successfully
+    networks:
+      - db-verify-internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  # ============================================================================
+  # 6. Microservicio de Órdenes y Facturación (FastAPI — cuenta BD mínimo privilegio)
+  # ============================================================================
+  order-service:
+    build: ./order-service-fast-api
+    restart: unless-stopped
+    environment:
+      APP_NAME: order-service
+      APP_VERSION: "1.0.0"
+      API_V1_STR: /api/v1
+      ENVIRONMENT: "${ENVIRONMENT:-development}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000}"
+      AUTO_CREATE_SCHEMA: "false"
+      DB_HOST: order-db
+      DB_PORT: "5432"
+      DB_NAME: "${ORDER_DB_NAME:?Configurar ORDER_DB_NAME}"
+      DB_USER: "${ORDER_DB_APP_USER:-order_app_user}"
+      DB_PASSWORD: "${ORDER_DB_APP_PASSWORD:?Configurar ORDER_DB_APP_PASSWORD}"
+      DB_SSL_MODE: prefer
+      AUTH_INTERNAL_URL: https://auth-service:3443
+      AUTH_CHECK_PATH: /internal/authorization/check
+      AUTH_CA_CERT_PATH: /app/certs/ca.crt
+      ORDER_SERVICE_TOKEN: "${ORDER_SERVICE_TOKEN:?Configurar ORDER_SERVICE_TOKEN}"
+      AUTH_TIMEOUT_SECONDS: "3.0"
+      PRODUCT_SERVICE_URL: http://product-service:8000
+      PRODUCT_TIMEOUT_SECONDS: "4.0"
+      INVOICE_PREFIX: FAC
+      TAX_RATE: "${TAX_RATE:-0.15}"
+      MAX_ITEMS_PER_ORDER: "50"
+      RATE_LIMIT_READ_PER_MIN: "100"
+      RATE_LIMIT_WRITE_PER_MIN: "30"
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - shared_public_certs:/app/certs:ro
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+      order-db:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+      product-service:
+        condition: service_healthy
+      init-db-integrity:
+        condition: service_completed_successfully
+    networks:
+      - order-internal
+      - secureshop-net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ============================================================================
+  # 7. Seed idempotente de Órdenes (coherente con Usuarios y Productos)
+  # ============================================================================
+  order-seed:
+    build: ./order-service-fast-api
+    command: ["python", "-m", "app.db.seed"]
+    environment:
+      ENVIRONMENT: "${ENVIRONMENT:-development}"
+      ENABLE_ORDER_SEED: "${ENABLE_ORDER_SEED:-true}"
+      SEED_PASSWORD: "${SEED_PASSWORD:?Configurar SEED_PASSWORD}"
+      AUTH_PUBLIC_URL: http://auth-service:3001
+      PRODUCT_SERVICE_URL: http://product-service:8000
+      ORDER_SERVICE_URL: http://order-service:8001
+      DB_HOST: order-db
+      DB_PORT: "5432"
+      DB_NAME: "${ORDER_DB_NAME:?Configurar ORDER_DB_NAME}"
+      DB_USER: "${ORDER_DB_APP_USER:-order_app_user}"
+      DB_PASSWORD: "${ORDER_DB_APP_PASSWORD:?Configurar ORDER_DB_APP_PASSWORD}"
+      DB_SSL_MODE: prefer
+      ORDER_SERVICE_TOKEN: "${ORDER_SERVICE_TOKEN:?Configurar ORDER_SERVICE_TOKEN}"
+    depends_on:
+      order-service:
+        condition: service_healthy
+    networks:
+      - order-internal
+      - secureshop-net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  auth_private_secrets:
+  shared_public_certs:
+  secureshop_auth_db:
+  secureshop_product_db:
+  secureshop_order_db:
+
+networks:
+  auth-internal:
+    internal: true
+  product-internal:
+    internal: true
+  order-internal:
+    internal: true
+  db-verify-internal:
+    internal: true
+  secureshop-net:
+    driver: bridge

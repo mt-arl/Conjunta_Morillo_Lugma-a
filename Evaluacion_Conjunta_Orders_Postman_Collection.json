@@ -1,0 +1,1620 @@
+{
+  "info": {
+    "name": "SecureShop — Evaluación Conjunta (Integridad, Rechazos y Estado BD)",
+    "description": "Colección diseñada exactamente para la defensa de la Sección 3 de la Evaluación Conjunta:\n1. Autenticación de roles y captura de línea base en BD (meta.total).\n2. Creación válida de orden, verificación de +1 en BD y aprobación con descuento de stock.\n3. Rechazos por falta de autorización (401, 403 ADMIN, 403 BOLA, 403 CLIENTE) + verificación de BD intacta.\n4. Rechazos por datos inválidos (422 Mass Assignment, 422 spoofing client_id, 422 items vacíos/cantidad 0, 404 producto inexistente) + verificación de BD intacta.\n5. Reglas de integridad, SoD multi-rol e inmutabilidad (403/409/422) + verificación de BD intacta.\n6. Verificación en API después de ejecutar en terminal las pruebas directas SQL (CHECK, postgres_fdw y ROLLBACK).\n\nNota: /auth/login tiene rate limit de 5 req/min (CWE-307), por lo que la carpeta 01 realiza exactamente 5 logins.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "authUrl",
+      "value": "http://127.0.0.1:3001"
+    },
+    {
+      "key": "productUrl",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "orderUrl",
+      "value": "http://127.0.0.1:8001"
+    },
+    {
+      "key": "seedPassword",
+      "value": "ClaveSegura2026!"
+    },
+    {
+      "key": "adminToken",
+      "value": ""
+    },
+    {
+      "key": "operadorToken",
+      "value": ""
+    },
+    {
+      "key": "multiToken",
+      "value": ""
+    },
+    {
+      "key": "clienteAToken",
+      "value": ""
+    },
+    {
+      "key": "clienteBToken",
+      "value": ""
+    },
+    {
+      "key": "product1Id",
+      "value": ""
+    },
+    {
+      "key": "product1Price",
+      "value": ""
+    },
+    {
+      "key": "product1StockBefore",
+      "value": "0"
+    },
+    {
+      "key": "ordersTotalBaseline",
+      "value": "0"
+    },
+    {
+      "key": "validOrderId",
+      "value": ""
+    },
+    {
+      "key": "multiOrderId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "01. Preparación — Login RS256 y Línea Base de BD",
+      "item": [
+        {
+          "name": "Login ADMIN (jperez)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{authUrl}}/api/v1/auth/login",
+              "host": [
+                "{{authUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"jperez\",\n  \"password\": \"{{seedPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"adminToken\", pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login OPERADOR (amendoza)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{authUrl}}/api/v1/auth/login",
+              "host": [
+                "{{authUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"amendoza\",\n  \"password\": \"{{seedPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"operadorToken\", pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Multi-Rol CLIENTE+OPERADOR (cvega)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{authUrl}}/api/v1/auth/login",
+              "host": [
+                "{{authUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"cvega\",\n  \"password\": \"{{seedPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"multiToken\", pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login CLIENTE A (mgomez)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{authUrl}}/api/v1/auth/login",
+              "host": [
+                "{{authUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"mgomez\",\n  \"password\": \"{{seedPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"clienteAToken\", pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login CLIENTE B (lcastro)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{authUrl}}/api/v1/auth/login",
+              "host": [
+                "{{authUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"lcastro\",\n  \"password\": \"{{seedPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"clienteBToken\", pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Capturar producto activo del catálogo (product1Id y stock inicial)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{productUrl}}/api/v1/products/?page=1&limit=10",
+              "host": [
+                "{{productUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "products",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const list = pm.response.json();",
+                  "const p = list.find(x => x.estado && x.stock >= 5);",
+                  "pm.test(\"Existe producto activo con stock >= 5\", () => pm.expect(p).to.not.be.undefined);",
+                  "pm.collectionVariables.set(\"product1Id\", p.id);",
+                  "pm.collectionVariables.set(\"product1Price\", String(p.precio_venta));",
+                  "pm.collectionVariables.set(\"product1StockBefore\", String(p.stock));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Línea Base BD] Capturar total actual de órdenes en order-db",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/?page=1&limit=1",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"ordersTotalBaseline\", String(pm.response.json().meta.total));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02. Creación Válida de Orden y Verificación en BD",
+      "item": [
+        {
+          "name": "CLIENTE A crea orden válida por 1 unidad (201 PENDIENTE + IVA 15%)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{clienteAToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Amazonas y Naciones Unidas, Quito\",\n  \"items\": [\n    {\n      \"product_id\": \"{{product1Id}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 201\", () => pm.response.to.have.status(201));",
+                  "const o = pm.response.json();",
+                  "pm.collectionVariables.set(\"validOrderId\", o.id);",
+                  "pm.test(\"Estado PENDIENTE, factura FAC- y cálculo exacto\", () => {",
+                  "  pm.expect(o.status).to.eql(\"PENDIENTE\");",
+                  "  pm.expect(o.invoice_number).to.match(/^FAC-/);",
+                  "  const unit = Number(pm.collectionVariables.get('product1Price'));",
+                  "  const expectedTax = Number((unit * 0.15).toFixed(2));",
+                  "  const expectedTotal = Number((unit + expectedTax).toFixed(2));",
+                  "  pm.expect(Number(o.subtotal)).to.eql(unit);",
+                  "  pm.expect(Number(o.tax_amount)).to.eql(expectedTax);",
+                  "  pm.expect(Number(o.total_amount)).to.eql(expectedTotal);",
+                  "  pm.expect(o.items.length).to.eql(1);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Estado BD] Verificar que total de órdenes aumentó exactamente +1",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/?page=1&limit=1",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const prev = Number(pm.collectionVariables.get('ordersTotalBaseline'));",
+                  "const curr = pm.response.json().meta.total;",
+                  "pm.test(\"order-db incrementó exactamente en +1\", () => pm.expect(curr).to.eql(prev + 1));",
+                  "pm.collectionVariables.set(\"ordersTotalBaseline\", String(curr));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "OPERADOR aprueba la orden válida (200 APROBADA + descuenta stock)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/{{validOrderId}}/approve",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{validOrderId}}",
+                "approve"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expected_version\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Estado APROBADA y version=2\", () => {",
+                  "  const o = pm.response.json();",
+                  "  pm.expect(o.status).to.eql(\"APROBADA\");",
+                  "  pm.expect(o.version).to.eql(2);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Estado BD Productos] Verificar descuento atómico de stock (-1)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{productUrl}}/api/v1/products/{{product1Id}}",
+              "host": [
+                "{{productUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "products",
+                "{{product1Id}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const before = Number(pm.collectionVariables.get('product1StockBefore'));",
+                  "pm.test(\"Stock descontado exactamente en 1\", () => pm.expect(pm.response.json().stock).to.eql(before - 1));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03. Rechazos por Falta de Autorización (401/403) + Estado BD",
+      "item": [
+        {
+          "name": "Crear orden SIN token Bearer (401 Unauthorized — S-01)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Patria 100, Quito\",\n  \"items\": [\n    {\n      \"product_id\": \"{{product1Id}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ADMIN intenta crear orden (403 Forbidden — Regla eliminatoria E-01)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Patria 100, Quito\",\n  \"items\": [\n    {\n      \"product_id\": \"{{product1Id}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "CLIENTE B intenta consultar factura de CLIENTE A (403 Anti-BOLA I-01)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/{{validOrderId}}",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{validOrderId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{clienteBToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "CLIENTE intenta aprobar una orden (403 Forbidden — E-01)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/{{validOrderId}}/approve",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{validOrderId}}",
+                "approve"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{clienteBToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expected_version\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Estado BD] Verificar conteo intacto tras rechazos de autorización 401/403 (meta.total == baseline)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/?page=1&limit=1",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Consulta el total real de registros en la tabla orders (COUNT(*)) a través de OPERADOR para comprobar que las operaciones rechazadas no dejaron filas parciales ni alteraron el estado de la base de datos.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Estado final de order-db intacto (0 filas nuevas)\", () => {",
+                  "  const expected = Number(pm.collectionVariables.get('ordersTotalBaseline'));",
+                  "  const current = pm.response.json().meta.total;",
+                  "  pm.expect(current).to.eql(expected);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04. Rechazos por Datos Inválidos (422/404) + Estado BD",
+      "item": [
+        {
+          "name": "Adulterar total_amount y status en creación (422 Mass Assignment — T-01)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{clienteAToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Amazonas 200, Quito\",\n  \"total_amount\": \"0.01\",\n  \"status\": \"APROBADA\",\n  \"items\": [\n    {\n      \"product_id\": \"{{product1Id}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Suplantar client_id en el JSON de creación (422 — S-02)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{clienteAToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Amazonas 200, Quito\",\n  \"client_id\": \"00000000-0000-4000-8000-000000000111\",\n  \"items\": [\n    {\n      \"product_id\": \"{{product1Id}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Orden sin ítems (items: []) rechazada (422 — D-02)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{clienteAToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Amazonas 200, Quito\",\n  \"items\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Orden con cantidad 0 rechazada (422 — D-02)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{clienteAToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Amazonas 200, Quito\",\n  \"items\": [\n    {\n      \"product_id\": \"{{product1Id}}\",\n      \"quantity\": 0\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Orden con product_id inexistente en product-db (404 Not Found)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{clienteAToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Amazonas 200, Quito\",\n  \"items\": [\n    {\n      \"product_id\": \"00000000-0000-4000-8000-000000000999\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Estado BD] Verificar conteo intacto tras rechazos por datos inválidos 422/404 (meta.total == baseline)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/?page=1&limit=1",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Consulta el total real de registros en la tabla orders (COUNT(*)) a través de OPERADOR para comprobar que las operaciones rechazadas no dejaron filas parciales ni alteraron el estado de la base de datos.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Estado final de order-db intacto (0 filas nuevas)\", () => {",
+                  "  const expected = Number(pm.collectionVariables.get('ordersTotalBaseline'));",
+                  "  const current = pm.response.json().meta.total;",
+                  "  pm.expect(current).to.eql(expected);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "05. SoD Multi-Rol, Concurrencia e Inmutabilidad + Estado BD",
+      "item": [
+        {
+          "name": "Multi-Rol (cvega: CLIENTE+OPERADOR) crea su propia orden (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{multiToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shipping_address\": \"Av. Eloy Alfaro 200, Quito\",\n  \"items\": [\n    {\n      \"product_id\": \"{{product1Id}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"multiOrderId\", pm.response.json().id);",
+                  "const prev = Number(pm.collectionVariables.get('ordersTotalBaseline'));",
+                  "pm.collectionVariables.set(\"ordersTotalBaseline\", String(prev + 1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[SoD E-02] cvega intenta AUTO-APROBAR su propia orden (403 Forbidden)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/{{multiOrderId}}/approve",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{multiOrderId}}",
+                "approve"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{multiToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expected_version\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Inmutabilidad T-03] Re-aprobar orden ya APROBADA (409 Conflict)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/{{validOrderId}}/approve",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{validOrderId}}",
+                "approve"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expected_version\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 409\", () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "OPERADOR intenta rechazar con motivo < 5 chars (422)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/{{multiOrderId}}/reject",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{multiOrderId}}",
+                "reject"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"No\",\n  \"expected_version\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "OPERADOR (amendoza) rechaza la orden de cvega con motivo válido (200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/{{multiOrderId}}/reject",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{multiOrderId}}",
+                "reject"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Comprobante bancario no validado en revisión\",\n  \"expected_version\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Estado RECHAZADA\", () => pm.expect(pm.response.json().status).to.eql(\"RECHAZADA\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[Estado BD] Verificar conteo intacto tras pruebas de SoD, concurrencia e inmutabilidad (meta.total == baseline)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/?page=1&limit=1",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Consulta el total real de registros en la tabla orders (COUNT(*)) a través de OPERADOR para comprobar que las operaciones rechazadas no dejaron filas parciales ni alteraron el estado de la base de datos.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Estado final de order-db intacto (0 filas nuevas)\", () => {",
+                  "  const expected = Number(pm.collectionVariables.get('ordersTotalBaseline'));",
+                  "  const current = pm.response.json().meta.total;",
+                  "  pm.expect(current).to.eql(expected);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06. Verificación Final Post-SQL Directo y Rollback",
+      "item": [
+        {
+          "name": "[Post-SQL / Post-Rollback] Confirmar en API que order-db sigue intacta",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{orderUrl}}/api/v1/orders/?page=1&limit=1",
+              "host": [
+                "{{orderUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Ejecuta antes en tu terminal las 2 pruebas directas en PostgreSQL:\n\n1) Restricción directa en BD (client_id inexistente bloqueado por postgres_fdw):\ndocker compose exec -T order-db psql -U order_user -d order_db -c \"INSERT INTO orders (id,invoice_number,client_id,client_username,client_email,client_name,client_identification,shipping_address,subtotal,tax_rate,tax_amount,total_amount,status,version) VALUES (gen_random_uuid(),'FAC-2026-999990','00000000-0000-4000-8000-000000000999','fantasma','fantasma@secureshop.ec','Fantasma','1712345675','Dir Falsa 123',100.00,0.15,15.00,115.00,'PENDIENTE',1);\"\n\n2) Reversión atómica de transacción (ROLLBACK ante ítem inválido):\ndocker compose exec -T order-db psql -U order_user -d order_db -c \"BEGIN; INSERT INTO orders (id,invoice_number,client_id,client_username,client_email,client_name,client_identification,shipping_address,subtotal,tax_rate,tax_amount,total_amount,status,version) SELECT 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','FAC-2026-999998',client_id,'u','u@secureshop.ec','Nombre','1712345675','Dir Rollback 123',100.00,0.15,15.00,115.00,'PENDIENTE',1 FROM orders LIMIT 1; INSERT INTO order_items (id,order_id,product_id,product_sku,product_name,unit_price,quantity,line_total) VALUES (gen_random_uuid(),'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','00000000-0000-4000-8000-000000000888','FAKE','Inexistente',100.00,1,100.00); COMMIT;\"\n\nLuego ejecuta esta petición en Postman para comprobar que meta.total no aumentó.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{operadorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Estado final intacto tras pruebas SQL y Rollback\", () => {",
+                  "  const expected = Number(pm.collectionVariables.get('ordersTotalBaseline'));",
+                  "  pm.expect(pm.response.json().meta.total).to.eql(expected);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

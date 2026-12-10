@@ -1,0 +1,69 @@
+name: SecureShop Shift-Left Security & Integrity CI
+
+on:
+  push:
+    branches: ["main", "develop"]
+  pull_request:
+    branches: ["main", "develop"]
+
+permissions:
+  contents: read
+
+jobs:
+  order-service-shift-left:
+    name: Order Service — STRIDE, Integridad y Rollback (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install order-service dependencies
+        working-directory: order-service-fast-api
+        run: pip install --no-cache-dir -r requirements.txt
+
+      - name: Run Shift-Left STRIDE & Rollback test suite
+        working-directory: order-service-fast-api
+        run: python -m unittest discover -s tests -p "test_stride_unit.py" -v
+
+  auth-service-shift-left:
+    name: Auth Service — Lint, Build y Unit Tests (NestJS)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ms-users_PRY/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ms-users_PRY
+        run: npm ci
+
+      - name: Lint, build and run unit tests
+        working-directory: ms-users_PRY
+        run: |
+          npm run lint
+          npm run build
+          npm test
+
+  compose-syntax-validation:
+    name: Validar compose.yaml y .env.example
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Compose configuration with .env.example
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          rm -f .env
