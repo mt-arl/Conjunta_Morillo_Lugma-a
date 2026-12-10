@@ -142,18 +142,34 @@ def transition_order_status(
     reviewer_id: UUID,
     expected_version: int | None = None,
     rejection_reason: str | None = None,
+    commit: bool = True,
 ) -> Order:
     """
-    CWE-840 / CWE-362: transición atómica PENDIENTE -> APROBADA/RECHAZADA
-    protegida con control de concurrencia optimista (version).
+    CWE-362 / CWE-1288: transición atómica PENDIENTE -> APROBADA/RECHAZADA
+    serializada con bloqueo de fila (SELECT ... FOR UPDATE) y control de
+    concurrencia optimista (version). Permite commit diferido para coordinar
+    con el descuento idempotente de stock en Product Service.
     """
-    if order.status != OrderStatus.PENDIENTE.value:
+    locked_stmt = (
+        select(Order)
+        .where(Order.id == order.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    locked_order = db.scalar(locked_stmt)
+    if locked_order is None:
+        db.rollback()
+        raise OrderStateConflictError("La orden no existe o no está disponible")
+
+    if locked_order.status != OrderStatus.PENDIENTE.value:
+        db.rollback()
         raise OrderStateConflictError(
-            f"La orden {order.invoice_number} ya se encuentra en estado {order.status} y no puede modificarse"
+            f"La orden {locked_order.invoice_number} ya se encuentra en estado {locked_order.status} y no puede modificarse"
         )
 
-    current_version = order.version
+    current_version = locked_order.version
     if expected_version is not None and expected_version != current_version:
+        db.rollback()
         raise OrderStateConflictError(
             "Conflicto de concurrencia: la versión de la orden ha cambiado"
         )
@@ -162,7 +178,7 @@ def transition_order_status(
     stmt = (
         update(Order)
         .where(
-            Order.id == order.id,
+            Order.id == locked_order.id,
             Order.status == OrderStatus.PENDIENTE.value,
             Order.version == current_version,
         )
@@ -182,7 +198,12 @@ def transition_order_status(
             "Conflicto de concurrencia: la orden fue procesada simultáneamente por otra solicitud"
         )
 
-    db.commit()
-    refreshed = get_order(db, order.id)
-    assert refreshed is not None
-    return refreshed
+    if commit:
+        db.commit()
+        db.expire_all()
+        refreshed = get_order(db, locked_order.id)
+        assert refreshed is not None
+        return refreshed
+
+    db.flush()
+    return locked_order

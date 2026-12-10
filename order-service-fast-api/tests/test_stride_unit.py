@@ -255,7 +255,7 @@ class TestOrderServiceStrideShiftLeft(unittest.TestCase):
     # T · TAMPERING
     # ------------------------------------------------------------------
     def test_T01_price_and_status_tampering_rejected_and_decimal_math_exact(self) -> None:
-        """T-01 (CWE-840/CWE-472): Rechaza total_amount/unit_price/status y calcula con Decimal."""
+        """T-01 (CWE-472): Rechaza total_amount/unit_price/status y calcula con Decimal."""
         with self.assertRaises(ValidationError):
             OrderCreate(
                 shipping_address="Av. Patria 200, Quito",
@@ -299,7 +299,7 @@ class TestOrderServiceStrideShiftLeft(unittest.TestCase):
             self.assertEqual(order.items[0].unit_price, Decimal("199.99"))
 
     def test_T02_transaction_rollback_leaves_zero_partial_records(self) -> None:
-        """T-02 (Atomicidad): Ante fallo en commit, rollback garantiza 0 cabeceras huérfanas."""
+        """T-02 (CWE-1288/CWE-20): Ante fallo en commit, rollback garantiza 0 cabeceras huérfanas."""
         pid = uuid4()
         user = make_user(["CLIENTE"])
         quoted = {
@@ -387,6 +387,150 @@ class TestOrderServiceStrideShiftLeft(unittest.TestCase):
                     expected_version=2,
                     rejection_reason="Intento ilegal tras aprobación",
                 )
+
+    def test_T03_deduct_stock_failure_rolls_back_order_transition(self) -> None:
+        """T-03 (CWE-362): Si falla deduct-stock (409/503), la orden permanece PENDIENTE (rollback)."""
+        pid = uuid4()
+        client_user = make_user(["CLIENTE"])
+        reviewer = make_user(["OPERADOR"])
+        quoted = {
+            pid: QuotedProduct(
+                id=pid,
+                sku="PROD-FAIL",
+                nombre="Teclado Mecánico",
+                precio_venta=Decimal("90.00"),
+                stock=2,
+                estado=True,
+            )
+        }
+        with self.SessionLocal() as db:
+            with patch("app.crud.order._next_invoice_number", return_value="FAC-2026-000011"):
+                order = create_order(
+                    db,
+                    payload=OrderCreate(
+                        shipping_address="Av. Colón 100, Quito",
+                        items=[OrderItemCreate(product_id=pid, quantity=1)],
+                    ),
+                    client_user=client_user,
+                    quoted_products=quoted,
+                )
+            oid = order.id
+
+        with (
+            patch(
+                "app.api.v1.endpoints.orders.authorize_order_action",
+                new=AsyncMock(return_value=reviewer),
+            ),
+            patch(
+                "app.api.v1.endpoints.orders.deduct_stock",
+                new=AsyncMock(
+                    side_effect=HTTPException(
+                        status_code=409, detail="Stock insuficiente"
+                    )
+                ),
+            ),
+        ):
+            resp = self.client.post(
+                f"/api/v1/orders/{oid}/approve",
+                headers={"Authorization": "Bearer fake-oper-token"},
+                json={"expected_version": 1},
+            )
+        self.assertEqual(resp.status_code, 409)
+        with self.SessionLocal() as db:
+            saved = db.scalar(select(Order).where(Order.id == oid))
+            assert saved is not None
+            self.assertEqual(saved.status, OrderStatus.PENDIENTE.value)
+            self.assertEqual(saved.version, 1)
+            self.assertIsNone(saved.reviewed_by)
+
+    def test_T03_approval_commit_failure_triggers_stock_compensation(self) -> None:
+        """T-03 (CWE-362): Si falla commit de order-db tras deduct-stock, invoca restore_stock."""
+        pid = uuid4()
+        client_user = make_user(["CLIENTE"])
+        reviewer = make_user(["OPERADOR"])
+        quoted = {
+            pid: QuotedProduct(
+                id=pid,
+                sku="PROD-COMP",
+                nombre="SSD 1TB",
+                precio_venta=Decimal("110.00"),
+                stock=5,
+                estado=True,
+            )
+        }
+        with self.SessionLocal() as db:
+            with patch("app.crud.order._next_invoice_number", return_value="FAC-2026-000012"):
+                order = create_order(
+                    db,
+                    payload=OrderCreate(
+                        shipping_address="Av. Colón 200, Quito",
+                        items=[OrderItemCreate(product_id=pid, quantity=1)],
+                    ),
+                    client_user=client_user,
+                    quoted_products=quoted,
+                )
+            oid = order.id
+
+        def override_failing_commit_db():
+            db = self.SessionLocal()
+            real_commit = db.commit
+
+            def boom_commit():
+                raise RuntimeError("Fallo simulado al confirmar order-db")
+
+            db.commit = boom_commit  # type: ignore[method-assign]
+            try:
+                yield db
+            finally:
+                db.commit = real_commit  # type: ignore[method-assign]
+                db.close()
+
+        order_app.dependency_overrides[get_db] = override_failing_commit_db
+        mock_restore = AsyncMock(
+            return_value={"order_id": str(oid), "restored": True, "idempotent_replay": False, "items": []}
+        )
+        with (
+            patch(
+                "app.api.v1.endpoints.orders.authorize_order_action",
+                new=AsyncMock(return_value=reviewer),
+            ),
+            patch(
+                "app.api.v1.endpoints.orders.deduct_stock",
+                new=AsyncMock(
+                    return_value={
+                        "order_id": str(oid),
+                        "deducted": True,
+                        "idempotent_replay": False,
+                        "items": [
+                            {
+                                "product_id": str(pid),
+                                "sku": "PROD-COMP",
+                                "before_stock": 5,
+                                "after_stock": 4,
+                                "deducted": 1,
+                            }
+                        ],
+                    }
+                ),
+            ),
+            patch("app.api.v1.endpoints.orders.restore_stock", new=mock_restore),
+        ):
+            with self.assertLogs("order-service", level="ERROR"):
+                resp = self.client.post(
+                    f"/api/v1/orders/{oid}/approve",
+                    headers={"Authorization": "Bearer fake-oper-token"},
+                    json={"expected_version": 1},
+                )
+        self.assertEqual(resp.status_code, 500)
+        mock_restore.assert_awaited_once()
+        _, kwargs = mock_restore.await_args
+        self.assertEqual(kwargs["order_id"], oid)
+        self.assertEqual(kwargs["actor_id"], reviewer.userId)
+        with self.SessionLocal() as db:
+            saved = db.scalar(select(Order).where(Order.id == oid))
+            assert saved is not None
+            self.assertEqual(saved.status, OrderStatus.PENDIENTE.value)
+            self.assertEqual(saved.version, 1)
 
     # ------------------------------------------------------------------
     # R · REPUDIATION
@@ -572,6 +716,147 @@ class TestOrderServiceStrideShiftLeft(unittest.TestCase):
             )
         self.assertEqual(bad_ctx.exception.status_code, 502)
 
+    def test_D03_internal_response_mismatch_returns_502(self) -> None:
+        """Zero Trust: rechaza con 502 respuestas internas con action/resource_id/order_id incoherentes."""
+        import asyncio
+
+        req_order_id = uuid4()
+        other_order_id = uuid4()
+        pid = uuid4()
+        uid = uuid4()
+
+        # 1. AUTH devuelve action distinta a la solicitada -> 502
+        wrong_action_auth = AsyncMock()
+        wrong_action_auth.post.return_value = httpx.Response(
+            200,
+            json={
+                "subject_id": str(uid),
+                "username": "amendoza",
+                "email": "amendoza@secureshop.ec",
+                "cedula": "1712345675",
+                "full_name": "Ana Mendoza",
+                "roles": ["OPERADOR"],
+                "action": "orders.read",
+                "resource_id": str(req_order_id),
+                "allowed": True,
+                "reason": "active_role_grants_permission",
+            },
+        )
+        with self.assertRaises(HTTPException) as ctx1:
+            asyncio.run(
+                authorize_order_action(
+                    wrong_action_auth,
+                    token="tok",
+                    action="orders.approve",
+                    resource_id=req_order_id,
+                    resource_owner_id=uuid4(),
+                )
+            )
+        self.assertEqual(ctx1.exception.status_code, 502)
+
+        # 2. AUTH devuelve resource_id distinto al solicitado -> 502
+        wrong_res_auth = AsyncMock()
+        wrong_res_auth.post.return_value = httpx.Response(
+            200,
+            json={
+                "subject_id": str(uid),
+                "username": "amendoza",
+                "email": "amendoza@secureshop.ec",
+                "cedula": "1712345675",
+                "full_name": "Ana Mendoza",
+                "roles": ["OPERADOR"],
+                "action": "orders.approve",
+                "resource_id": str(other_order_id),
+                "allowed": True,
+                "reason": "active_role_grants_permission",
+            },
+        )
+        with self.assertRaises(HTTPException) as ctx2:
+            asyncio.run(
+                authorize_order_action(
+                    wrong_res_auth,
+                    token="tok",
+                    action="orders.approve",
+                    resource_id=req_order_id,
+                    resource_owner_id=uuid4(),
+                )
+            )
+        self.assertEqual(ctx2.exception.status_code, 502)
+
+        # 3. Product Service devuelve JSON inválido en deduct-stock -> 502
+        bad_deduct_schema = AsyncMock()
+        bad_deduct_schema.post.return_value = httpx.Response(200, json={"ok": True})
+        with self.assertRaises(HTTPException) as ctx3:
+            asyncio.run(
+                deduct_stock(
+                    bad_deduct_schema,
+                    order_id=req_order_id,
+                    actor_id=uid,
+                    items=[(pid, 2)],
+                )
+            )
+        self.assertEqual(ctx3.exception.status_code, 502)
+
+        # 4. Product Service devuelve order_id de otra orden en deduct-stock -> 502
+        wrong_order_deduct = AsyncMock()
+        wrong_order_deduct.post.return_value = httpx.Response(
+            200,
+            json={
+                "order_id": str(other_order_id),
+                "deducted": True,
+                "idempotent_replay": False,
+                "items": [
+                    {
+                        "product_id": str(pid),
+                        "sku": "PROD-001",
+                        "before_stock": 10,
+                        "after_stock": 8,
+                        "deducted": 2,
+                    }
+                ],
+            },
+        )
+        with self.assertRaises(HTTPException) as ctx4:
+            asyncio.run(
+                deduct_stock(
+                    wrong_order_deduct,
+                    order_id=req_order_id,
+                    actor_id=uid,
+                    items=[(pid, 2)],
+                )
+            )
+        self.assertEqual(ctx4.exception.status_code, 502)
+
+        # 5. Product Service devuelve cantidad distinta a la solicitada -> 502
+        wrong_qty_deduct = AsyncMock()
+        wrong_qty_deduct.post.return_value = httpx.Response(
+            200,
+            json={
+                "order_id": str(req_order_id),
+                "deducted": True,
+                "idempotent_replay": False,
+                "items": [
+                    {
+                        "product_id": str(pid),
+                        "sku": "PROD-001",
+                        "before_stock": 10,
+                        "after_stock": 9,
+                        "deducted": 1,
+                    }
+                ],
+            },
+        )
+        with self.assertRaises(HTTPException) as ctx5:
+            asyncio.run(
+                deduct_stock(
+                    wrong_qty_deduct,
+                    order_id=req_order_id,
+                    actor_id=uid,
+                    items=[(pid, 2)],
+                )
+            )
+        self.assertEqual(ctx5.exception.status_code, 502)
+
     # ------------------------------------------------------------------
     # E · ELEVATION OF PRIVILEGE
     # ------------------------------------------------------------------
@@ -610,6 +895,7 @@ class TestOrderServiceStrideShiftLeft(unittest.TestCase):
         pid = uuid4()
 
         # 1. Auto-aprobación bloqueada por política SoD
+        sod_order_id = uuid4()
         mock_auth = AsyncMock()
         mock_auth.post.return_value = httpx.Response(
             200,
@@ -621,7 +907,7 @@ class TestOrderServiceStrideShiftLeft(unittest.TestCase):
                 "full_name": "Carlos Andrés Vega Torres",
                 "roles": ["CLIENTE", "OPERADOR"],
                 "action": "orders.approve",
-                "resource_id": str(uuid4()),
+                "resource_id": str(sod_order_id),
                 "allowed": False,
                 "reason": "sod_self_approval_forbidden",
             },
@@ -632,7 +918,7 @@ class TestOrderServiceStrideShiftLeft(unittest.TestCase):
                     mock_auth,
                     token="multi-jwt",
                     action="orders.approve",
-                    resource_id=uuid4(),
+                    resource_id=sod_order_id,
                     resource_owner_id=multi_user.userId,
                 )
             )

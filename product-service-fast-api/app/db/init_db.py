@@ -7,12 +7,13 @@ from app.models.audit_event import ProductAuditEvent  # noqa: F401
 from app.models.category import Category  # noqa: F401
 from app.models.product import Product  # noqa: F401
 from app.models.product_category import ProductCategory  # noqa: F401
+from app.models.stock_deduction import StockDeduction  # noqa: F401
 
 
 def _apply_db_hardening() -> None:
     """
     Defensa en profundidad a nivel de Base de Datos (product_db):
-     - Asegura columnas price_updated_by/at en volúmenes existentes.
+     - Asegura columnas price_updated_by/at y tabla stock_deductions en volúmenes existentes.
      - Trigger BEFORE UPDATE OR DELETE sobre product_audit_events para
        impedir borrado o alteración de logs directo en SQL (CWE-778).
     """
@@ -23,6 +24,15 @@ def _apply_db_hardening() -> None:
                 ALTER TABLE products
                   ADD COLUMN IF NOT EXISTS price_updated_by uuid NULL,
                   ADD COLUMN IF NOT EXISTS price_updated_at timestamptz NULL;
+                CREATE TABLE IF NOT EXISTS stock_deductions (
+                  order_id uuid PRIMARY KEY,
+                  actor_id uuid NOT NULL,
+                  status varchar(20) NOT NULL DEFAULT 'DEDUCTED',
+                  items_json text NOT NULL,
+                  created_at timestamptz NOT NULL DEFAULT now(),
+                  restored_at timestamptz NULL,
+                  CONSTRAINT chk_stock_deduction_status CHECK (status IN ('DEDUCTED', 'RESTORED'))
+                );
                 """
             )
         )

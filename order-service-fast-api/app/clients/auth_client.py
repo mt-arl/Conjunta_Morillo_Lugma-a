@@ -87,6 +87,14 @@ async def authorize_order_action(
             detail="Respuesta inválida del servicio de autorización",
         )
 
+    # Zero Trust (NIST SP 800-207): validar que la decisión corresponde
+    # exactamente a la acción y al recurso solicitados (evita confusión/replay).
+    if decision.action != action or decision.resource_id != resource_id:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="La decisión del servicio de autorización no coincide con la acción o recurso solicitado",
+        )
+
     if not decision.allowed:
         if decision.reason == "admin_cannot_create_orders":
             raise HTTPException(

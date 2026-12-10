@@ -1,3 +1,4 @@
+import logging
 import math
 from uuid import UUID, uuid4
 
@@ -6,7 +7,9 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.clients.auth_client import authorize_order_action
-from app.clients.product_client import deduct_stock, quote_products
+from app.clients.product_client import deduct_stock, quote_products, restore_stock
+
+logger = logging.getLogger("order-service")
 from app.crud.audit import record_order_audit
 from app.crud.order import (
     OrderStateConflictError,
@@ -74,7 +77,7 @@ async def create_order_endpoint(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=(
-                    f"Conflicto de interés (SoD - CWE-269/CWE-840): no puede comprar el producto "
+                    f"Conflicto de interés (SoD - CWE-269): no puede comprar el producto "
                     f"{product.sku} porque usted mismo modificó su precio como OPERADOR"
                 ),
             )
@@ -233,39 +236,65 @@ async def approve_order_endpoint(
     )
 
     expected_version = payload.expected_version if payload else None
-    if order.status != OrderStatus.PENDIENTE.value:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"La orden {order.invoice_number} ya se encuentra en estado {order.status}",
-        )
-    if expected_version is not None and expected_version != order.version:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Conflicto de concurrencia: la versión de la orden ha cambiado",
-        )
+    order_items = [(item.product_id, item.quantity) for item in order.items]
 
-    # Descuento atómico de stock en Product Service (canal interno autenticado)
-    stock_result = await deduct_stock(
-        request.app.state.product_client,
-        order_id=order.id,
-        actor_id=reviewer.userId,
-        items=[(item.product_id, item.quantity) for item in order.items],
-        request_id=request_id,
-    )
-
+    # 1. Bloqueo de fila (SELECT ... FOR UPDATE) + transición pendiente de commit:
+    #    serializa aprobaciones/rechazos concurrentes y valida restricciones/triggers
+    #    en order-db ANTES de descontar inventario en Product Service (CWE-362).
     try:
-        approved = transition_order_status(
+        transition_order_status(
             db,
             order=order,
             new_status=OrderStatus.APROBADA,
             reviewer_id=reviewer.userId,
             expected_version=expected_version,
+            commit=False,
         )
     except OrderStateConflictError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         )
+
+    # 2. Descuento atómico e idempotente por order_id en Product Service (Zero Trust)
+    try:
+        stock_result = await deduct_stock(
+            request.app.state.product_client,
+            order_id=order.id,
+            actor_id=reviewer.userId,
+            items=order_items,
+            request_id=request_id,
+        )
+    except Exception:
+        db.rollback()
+        raise
+
+    # 3. Confirmar aprobación en order-db; si el commit falla, compensar stock
+    #    en Product Service (restore-stock idempotente) para evitar inventario huérfano.
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            await restore_stock(
+                request.app.state.product_client,
+                order_id=order.id,
+                actor_id=reviewer.userId,
+                reason="order_approval_commit_failed",
+                request_id=request_id,
+            )
+        except Exception as comp_exc:
+            logger.error(
+                "Error compensando stock tras fallo de commit order_id=%s requestId=%s: %s",
+                order.id,
+                request_id,
+                type(comp_exc).__name__,
+            )
+        raise
+
+    db.expire_all()
+    approved = get_order(db, order.id)
+    assert approved is not None
 
     record_order_audit(
         db,

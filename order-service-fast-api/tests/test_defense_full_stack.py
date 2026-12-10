@@ -8,6 +8,7 @@ de docker-compose.yml (3 microservicios + 3 bases de datos aisladas):
             anti-BOLA, validaciones de correo y auditoría inmutable.
 """
 
+import concurrent.futures
 import re
 import subprocess
 from decimal import Decimal, ROUND_HALF_UP
@@ -483,7 +484,105 @@ def main() -> None:
             },
         )
         assert r_cli_b_buy.status_code == 201, r_cli_b_buy.text
-        print("OK API-07: Anti-autocompra tras editar precio (CWE-269/CWE-840) bloquea a cvega (403) y permite a otro cliente (201)")
+        print("OK API-07: Anti-autocompra tras editar precio (CWE-269) bloquea a cvega (403) y permite a otro cliente (201)")
+
+        # 2.8 Concurrencia real en aprobación (T-03 / CWE-362) + idempotencia por order_id + compensación restore-stock
+        p1_before_conc = http.get(
+            f"{PRODUCT_URL}/api/v1/products/{p1['id']}",
+            headers={"Authorization": f"Bearer {oper_tok}"},
+        ).json()["stock"]
+
+        r_ord_conc = http.post(
+            f"{ORDER_URL}/api/v1/orders/",
+            headers={"Authorization": f"Bearer {cli_a_tok}"},
+            json={
+                "shipping_address": "Av. Naciones Unidas 500, Quito",
+                "items": [{"product_id": p1["id"], "quantity": 2}],
+            },
+        )
+        assert r_ord_conc.status_code == 201, r_ord_conc.text
+        ord_conc = r_ord_conc.json()
+
+        def _approve_concurrent(tok: str) -> int:
+            with httpx.Client(timeout=10.0) as c:
+                r = c.post(
+                    f"{ORDER_URL}/api/v1/orders/{ord_conc['id']}/approve",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"expected_version": 1},
+                )
+                return r.status_code
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_approve_concurrent, oper_tok)
+            f2 = pool.submit(_approve_concurrent, multi_tok)
+            codes = sorted([f1.result(), f2.result()])
+
+        assert codes == [200, 409], f"Concurrencia esperada [200, 409], recibido {codes}"
+        p1_after_conc = http.get(
+            f"{PRODUCT_URL}/api/v1/products/{p1['id']}",
+            headers={"Authorization": f"Bearer {oper_tok}"},
+        ).json()["stock"]
+        assert p1_after_conc == p1_before_conc - 2, (
+            f"Stock descontado incorrectamente en concurrencia: antes={p1_before_conc}, después={p1_after_conc}"
+        )
+
+        # Idempotencia directa de deduct-stock por order_id (reintento no descuenta dos veces)
+        svc_headers = {"X-Service-Token": env["ORDER_SERVICE_TOKEN"]}
+        r_replay = http.post(
+            f"{PRODUCT_URL}/internal/products/deduct-stock",
+            headers=svc_headers,
+            json={
+                "order_id": ord_conc["id"],
+                "actor_id": oper_u["id"],
+                "items": [{"product_id": p1["id"], "quantity": 2}],
+            },
+        )
+        assert r_replay.status_code == 200, r_replay.text
+        assert r_replay.json()["idempotent_replay"] is True
+        p1_after_replay = http.get(
+            f"{PRODUCT_URL}/api/v1/products/{p1['id']}",
+            headers={"Authorization": f"Bearer {oper_tok}"},
+        ).json()["stock"]
+        assert p1_after_replay == p1_after_conc, "Replay idempotente alteró el stock"
+
+        # Compensación idempotente restore-stock ante fallo de confirmación simulado
+        comp_oid = str(uuid4())
+        r_comp_ded = http.post(
+            f"{PRODUCT_URL}/internal/products/deduct-stock",
+            headers=svc_headers,
+            json={
+                "order_id": comp_oid,
+                "actor_id": oper_u["id"],
+                "items": [{"product_id": p1["id"], "quantity": 1}],
+            },
+        )
+        assert r_comp_ded.status_code == 200, r_comp_ded.text
+        r_comp_res1 = http.post(
+            f"{PRODUCT_URL}/internal/products/restore-stock",
+            headers=svc_headers,
+            json={
+                "order_id": comp_oid,
+                "actor_id": oper_u["id"],
+                "reason": "test_recovery_verification",
+            },
+        )
+        assert r_comp_res1.status_code == 200 and r_comp_res1.json()["restored"] is True, r_comp_res1.text
+        r_comp_res2 = http.post(
+            f"{PRODUCT_URL}/internal/products/restore-stock",
+            headers=svc_headers,
+            json={
+                "order_id": comp_oid,
+                "actor_id": oper_u["id"],
+                "reason": "test_recovery_verification",
+            },
+        )
+        assert r_comp_res2.status_code == 200 and r_comp_res2.json()["idempotent_replay"] is True, r_comp_res2.text
+        p1_after_comp = http.get(
+            f"{PRODUCT_URL}/api/v1/products/{p1['id']}",
+            headers={"Authorization": f"Bearer {oper_tok}"},
+        ).json()["stock"]
+        assert p1_after_comp == p1_after_conc, "La compensación restore-stock no restauró el stock exacto"
+        print("OK API-08: Concurrencia real [200, 409] sin doble descuento + idempotencia deduct-stock + compensación restore-stock verificados")
 
     print("\n=== CAPA 3: INMUTABILIDAD DE FACTURAS Y LOGS EN LAS 3 BASES DE DATOS ===")
     # Intentar borrar logs en las 3 bases de datos -> TODOS bloqueados por triggers SQL

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class AuthenticatedUser(BaseModel):
@@ -30,6 +30,8 @@ class AuthenticatedUser(BaseModel):
 
 
 class AuthorizationDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     subject_id: UUID
     username: str
     email: str
