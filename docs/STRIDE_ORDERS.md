@@ -5,7 +5,7 @@
 **Asignatura:** Desarrollo de Software Seguro — ESPE  
 **Marco de referencia:** Microsoft STRIDE · MITRE CWE · NIST SP 800-207 (Zero Trust Architecture) · NIST SP 800-218 (SSDF)
 
-> **Nota metodológica:** Conforme a las instrucciones de la Evaluación Conjunta, este modelado se presenta exclusivamente mediante análisis escrito y tablas estructuradas, omitiendo diagramas.
+
 
 ---
 
