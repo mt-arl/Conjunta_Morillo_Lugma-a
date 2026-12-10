@@ -1,4 +1,4 @@
-# SecureShop — Microservicio de Órdenes y Ecosistema Seguro
+# SecureShop — Microservicio de Órdenes -Matias lugmaña , Ariel Morillo
 
 Repositorio reproducible de la **Evaluación Conjunta — Desarrollo de Software Seguro (ESPE)**.  
 Implementa el microservicio de **Órdenes / Facturación (`order-service-fast-api`)** integrado con **Usuarios / Autenticación (`ms-users_PRY`)** y **Productos (`product-service-fast-api`)** bajo principios de **Zero Trust (NIST SP 800-207)**, **Mínimo Privilegio**, **Defensa en Profundidad** y **Shift Left (NIST SP 800-218)**.
